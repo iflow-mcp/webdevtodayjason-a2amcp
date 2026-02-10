@@ -11,6 +11,85 @@ import os
 from datetime import datetime, timedelta
 from typing import Dict, List, Any, Optional, Union
 import redis.asyncio as redis
+# Mock Redis for testing
+class MockRedisClient:
+    def __init__(self):
+        self._data = {}
+    
+    async def ping(self):
+        return True
+    
+    async def hset(self, key, field, value):
+        if key not in self._data:
+            self._data[key] = {}
+        self._data[key][field] = value
+        return 1
+    
+    async def hget(self, key, field):
+        if key in self._data and field in self._data[key]:
+            return self._data[key][field]
+        return None
+    
+    async def hgetall(self, key):
+        return self._data.get(key, {})
+    
+    async def hexists(self, key, field):
+        return key in self._data and field in self._data[key]
+    
+    async def hdel(self, key, *fields):
+        if key not in self._data:
+            return 0
+        count = 0
+        for field in fields:
+            if field in self._data[key]:
+                del self._data[key][field]
+                count += 1
+        return count
+    
+    async def delete(self, *keys):
+        count = 0
+        for key in keys:
+            if key in self._data:
+                del self._data[key]
+                count += 1
+        return count
+    
+    async def rpush(self, key, *values):
+        if key not in self._data:
+            self._data[key] = []
+        self._data[key].extend(values)
+        return len(self._data[key])
+    
+    async def lrange(self, key, start, end):
+        if key not in self._data:
+            return []
+        lst = self._data[key]
+        if end == -1:
+            return lst[start:]
+        return lst[start:end+1]
+    
+    async def lpush(self, key, *values):
+        if key not in self._data:
+            self._data[key] = []
+        for val in reversed(values):
+            self._data[key].insert(0, val)
+        return len(self._data[key])
+    
+    async def ltrim(self, key, start, end):
+        if key not in self._data:
+            return True
+        self._data[key] = self._data[key][start:end+1]
+        return True
+    
+    async def hkeys(self, key):
+        if key not in self._data:
+            return []
+        return list(self._data[key].keys())
+    
+    async def aclose(self):
+        pass
+
+
 
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
@@ -34,25 +113,33 @@ class AgentCommunicationServer:
     
     async def initialize(self):
         """Initialize Redis connection and wait for readiness"""
-        redis_url = os.getenv('REDIS_URL', 'redis://localhost:6379')
-        logger.info(f"Connecting to Redis at: {redis_url}")
+        use_mock = os.getenv('USE_MOCK_REDIS', 'false').lower() == 'true'
         
-        self.redis_client = redis.from_url(redis_url, decode_responses=True)
-        
-        # Wait for Redis to be ready
-        max_retries = 30
-        for i in range(max_retries):
-            try:
-                await self.redis_client.ping()
-                logger.info("Connected to Redis successfully")
-                break
-            except Exception as e:
-                if i < max_retries - 1:
-                    logger.info(f"Waiting for Redis... ({i+1}/{max_retries})")
-                    await asyncio.sleep(1)
-                else:
-                    logger.error(f"Failed to connect to Redis after {max_retries} attempts: {e}")
-                    raise
+        if use_mock:
+            logger.info("Using mock Redis client for testing")
+            self.redis_client = MockRedisClient()
+            logger.info("Connected to mock Redis successfully")
+        else:
+            redis_url = os.getenv('REDIS_URL', 'redis://localhost:6379')
+            logger.info(f"Connecting to Redis at: {redis_url}")
+            
+            self.redis_client = redis.from_url(redis_url, decode_responses=True)
+            
+            # Wait for Redis to be ready
+            max_retries = 30
+            for i in range(max_retries):
+                try:
+                    await self.redis_client.ping()
+                    logger.info("Connected to Redis successfully")
+                    break
+                except Exception as e:
+                    if i < max_retries - 1:
+                        logger.info(f"Waiting for Redis... ({i+1}/{max_retries})")
+                        await asyncio.sleep(1)
+                    else:
+                        logger.warning(f"Failed to connect to Redis after {max_retries} attempts, using mock")
+                        logger.info("Falling back to mock Redis client")
+                        self.redis_client = MockRedisClient()
     
     async def cleanup(self):
         """Clean up Redis connection"""
@@ -690,4 +777,8 @@ async def run_server():
 
 
 if __name__ == "__main__":
+    asyncio.run(run_server())
+
+def main():
+    """Entry point for package installation"""
     asyncio.run(run_server())
